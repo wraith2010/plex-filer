@@ -28,9 +28,9 @@ Verify inside the CT before going further:
     useradd -r -m -d /opt/plex-filer plexfiler        # add to the right group for your mounts
     mkdir -p /etc/plex-filer /var/lib/plex-filer
     chown plexfiler: /var/lib/plex-filer
-    # copy this project's plex_filer/ and requirements.txt to /opt/plex-filer
-    python3 -m venv /opt/plex-filer/venv
-    /opt/plex-filer/venv/bin/pip install -r /opt/plex-filer/requirements.txt
+    # with a checkout of this repo in ./plex-filer (once section 7 is set up, CI does this on every push to main):
+    install -m 755 plex-filer/deploy/plex-filer-deploy /usr/local/sbin/plex-filer-deploy
+    plex-filer-deploy ./plex-filer      # creates the venv, installs code + units
     cp config.example.toml /etc/plex-filer/config.toml
     install -m 600 -o plexfiler /dev/null /etc/plex-filer/env
     echo 'ANTHROPIC_API_KEY=sk-ant-...' > /etc/plex-filer/env
@@ -84,9 +84,50 @@ Read the plan. Compare with what FileBot produced for the same files. Tune `min_
 
 ## 6. Enable
 
-    cp deploy/plex-filer.{service,timer} /etc/systemd/system/
-    systemctl daemon-reload && systemctl enable --now plex-filer.timer
+    systemctl enable --now plex-filer.timer       # units were installed by plex-filer-deploy
     journalctl -u plex-filer -f
+
+## 7. Continuous deployment (self-hosted GitHub Actions runner)
+
+Every push to `main` runs lint and tests on GitHub's servers. If they pass, the `deploy` job runs on a
+runner **inside this CT** and calls `plex-filer-deploy`, which:
+waits for any filing run in progress (it takes the app's lock) → updates the venv if `requirements.txt` changed →
+checks the new code imports → swaps it into `/opt/plex-filer` → reinstalls the systemd units if they changed.
+A failed step leaves the running version alone. `/opt/plex-filer/DEPLOYED` records the commit and time.
+The runner only connects out to GitHub, so no ports need to be opened.
+
+### 7a. Lock down the repo first (it is public)
+On a public repo, a pull request from a fork can edit the workflow to run its own code on your runner. In GitHub:
+- **Settings → Actions → General → Approval for running fork pull request workflows** → *Require approval for all external contributors*.
+  Then a fork PR runs nothing until you approve it, and you only approve after reading its workflow changes.
+- **Settings → Environments → New environment** `production` → *Deployment branches and tags* → *Selected* → add `main`.
+
+### 7b. Install the runner (inside the CT)
+
+    apt install -y curl git
+    useradd -r -m -d /opt/actions-runner -s /bin/bash ghrunner
+
+In GitHub: **Settings → Actions → Runners → New self-hosted runner → Linux / x64**. Run the *Download* and
+*Configure* commands it shows **as ghrunner** (`sudo -iu ghrunner`), adding `--labels plex-filer` to `config.sh`.
+Then, as root:
+
+    cd /opt/actions-runner
+    ./bin/installdependencies.sh
+    ./svc.sh install ghrunner && ./svc.sh start
+
+### 7c. Let the runner deploy, and nothing else
+The runner user gets exactly one root command. The deploy script is copied in by hand rather than taken from the
+checkout, so a pushed commit can't change what runs as root. Re-copy it yourself if it changes.
+
+    install -m 755 -o root -g root deploy/plex-filer-deploy /usr/local/sbin/plex-filer-deploy
+    echo 'ghrunner ALL=(root) NOPASSWD: /usr/local/sbin/plex-filer-deploy' > /etc/sudoers.d/plex-filer-deploy
+    chmod 440 /etc/sudoers.d/plex-filer-deploy && visudo -cf /etc/sudoers.d/plex-filer-deploy
+
+Trust model: the deploy installs `deploy/*.service` from the repo as root, so anyone who can push to `main`
+can run commands as root in this CT. The CT is unprivileged, which keeps that away from the Proxmox host.
+
+### 7d. Test it
+**Actions → CI/CD → Run workflow** on `main`. Check the deploy log, then `cat /opt/plex-filer/DEPLOYED`.
 
 ## Operations
 - Review queue: `/data/stage/review/<date>/` holds the file plus `<file>.json` with Claude's guess and why it was rejected.
@@ -98,4 +139,5 @@ Read the plan. Compare with what FileBot produced for the same files. Tune `min_
   parts) or anything newer than `age_minutes` is left alone. The source is only deleted after the copy
   has been verified. On the first run after enabling this, movies filed by earlier runs are also cleared out.
 - TV source is never drained (it is the seeding dir). Existing destination = duplicate, skipped.
+- Deploys: see the Actions tab. Roll back with `git revert` and push (or *Run workflow* on an older commit).
 - API outage: affected files are not recorded in the ledger, so the next run retries them.

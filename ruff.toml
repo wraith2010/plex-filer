@@ -1,0 +1,7 @@
+target-version = "py312"
+line-length = 120
+
+[lint]
+# pyflakes, pycodestyle errors, bugbear: catches real bugs without style churn
+select = ["E", "F", "W", "B"]
+ignore = ["E501"]  # long lines are prompt text in identify.py

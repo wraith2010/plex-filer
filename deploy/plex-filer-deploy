@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Install a plex-filer checkout into /opt/plex-filer. The CI deploy job runs this as root via sudo.
+#
+# Install it ONCE by hand, not from the checkout, so a pushed commit cannot rewrite what runs as root:
+#   install -m 755 -o root -g root deploy/plex-filer-deploy /usr/local/sbin/plex-filer-deploy
+#
+# Usage: plex-filer-deploy <checkout-dir> [commit-sha]
+set -euo pipefail
+
+SRC=$(realpath "${1:?usage: plex-filer-deploy <checkout-dir> [commit-sha]}")
+SHA=${2:-unknown}
+APP=/opt/plex-filer
+VENV=$APP/venv
+STAGE=$APP/.staging
+STATE=/var/lib/plex-filer
+LOCK=$STATE/plex-filer.lock
+SVC_USER=plexfiler
+
+[[ -f $SRC/plex_filer/__main__.py && -f $SRC/requirements.txt ]] \
+  || { echo "not a plex-filer checkout: $SRC" >&2; exit 1; }
+
+# Take the app's own lock: wait for a filing run in progress, and keep the next one out until we finish.
+[[ -e $LOCK ]] || install -o "$SVC_USER" -g "$SVC_USER" -m 644 /dev/null "$LOCK"
+exec 9>>"$LOCK"
+echo "waiting for any running plex-filer to finish..."
+flock -w 1800 9 || { echo "timed out waiting for the plex-filer lock" >&2; exit 1; }
+
+# 1. Dependencies: only reinstall when requirements.txt changed.
+[[ -x $VENV/bin/python ]] || python3 -m venv "$VENV"
+want=$(sha256sum "$SRC/requirements.txt" | cut -d' ' -f1)
+have=$(cat "$VENV/.requirements.sha256" 2>/dev/null || true)
+if [[ $want != "$have" ]]; then
+  echo "requirements changed, updating venv"
+  "$VENV/bin/pip" install --quiet --upgrade -r "$SRC/requirements.txt"
+  echo "$want" > "$VENV/.requirements.sha256"
+fi
+
+# 2. Stage the code and make sure it imports with the real venv before touching the live copy.
+rm -rf "$STAGE"
+mkdir -p "$STAGE"
+cp -r "$SRC/plex_filer" "$STAGE/plex_filer"
+find "$STAGE" -name __pycache__ -prune -exec rm -rf {} +
+chown -R root:root "$STAGE"
+chmod -R a+rX,go-w "$STAGE"
+(cd "$STAGE" && runuser -u "$SVC_USER" -- "$VENV/bin/python" -c "import plex_filer.__main__")
+
+# 3. Swap it in.
+rm -rf "$APP/plex_filer.old"
+if [[ -d $APP/plex_filer ]]; then mv "$APP/plex_filer" "$APP/plex_filer.old"; fi
+mv "$STAGE/plex_filer" "$APP/plex_filer"
+rm -rf "$APP/plex_filer.old" "$STAGE"
+cp "$SRC/requirements.txt" "$APP/requirements.txt"
+
+# 4. systemd units: install only if they changed. Enabling the timer stays a manual step.
+reload=0
+for unit in plex-filer.service plex-filer.timer; do
+  if ! cmp -s "$SRC/deploy/$unit" "/etc/systemd/system/$unit"; then
+    install -m 644 -o root -g root "$SRC/deploy/$unit" "/etc/systemd/system/$unit"
+    echo "updated $unit"
+    reload=1
+  fi
+done
+if (( reload )); then systemctl daemon-reload; fi
+
+echo "$SHA $(date -Is)" > "$APP/DEPLOYED"
+echo "deployed $SHA"

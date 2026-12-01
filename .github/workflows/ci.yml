@@ -1,0 +1,53 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch: # manual redeploy from the Actions tab
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    # GitHub-hosted. Linux because the app uses fcntl and runs in an Ubuntu 24.04 LXC.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Lint
+        run: ruff check .
+
+      - name: Shellcheck deploy script
+        run: shellcheck deploy/plex-filer-deploy
+
+      - name: Smoke test the CLI
+        run: python -m plex_filer --help
+
+      - name: Tests
+        run: pytest -q
+
+  deploy:
+    needs: test
+    # Only main, never pull requests. This is the only job allowed on the self-hosted runner.
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: [self-hosted, plex-filer]
+    environment: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Deploy to /opt/plex-filer
+        run: sudo -n /usr/local/sbin/plex-filer-deploy "$GITHUB_WORKSPACE" "$GITHUB_SHA"
