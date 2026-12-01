@@ -20,6 +20,7 @@ Rules:
 - kind="junk" for samples, trailers, extras, featurettes, or anything that is not the main episode/movie.
 - kind="unknown" if you cannot tell what it is. Do not guess.
 - confidence is 0.0-1.0: how sure you are that title, year, season, and episode are all correct. Lower it when you are relying on memory rather than the path, or when the title is ambiguous (remakes, same-name shows).
+- "summary": for episodes and movies, one or two plain sentences on what it is about, for a "new in your library" email. For an episode, describe that episode if you know it; otherwise describe the show and say nothing about the episode. For a movie, a spoiler-free premise. Never invent plot details; leave it empty if you do not know the title. Empty for junk/unknown.
 - Return exactly one result per input id."""
 
 TOOL = {
@@ -42,6 +43,8 @@ TOOL = {
                         "episode_end": {"type": ["integer", "null"]},
                         "confidence": {"type": "number"},
                         "notes": {"type": "string", "description": "One short sentence of reasoning."},
+                        "summary": {"type": "string",
+                                    "description": "1-2 sentence spoiler-free content summary, or empty."},
                     },
                     "required": ["id", "kind", "confidence", "notes"],
                 },
@@ -63,6 +66,7 @@ class Identity:
     episode_end: int | None
     confidence: float
     notes: str
+    summary: str = ""
 
     @classmethod
     def from_raw(cls, r: dict[str, Any]) -> "Identity":
@@ -79,6 +83,7 @@ class Identity:
             episode_end=i(r.get("episode_end")),
             confidence=float(r.get("confidence", 0.0)),
             notes=str(r.get("notes", "")),
+            summary=str(r.get("summary") or "").strip(),
         )
 
 
@@ -101,7 +106,7 @@ class Identifier:
         )
         resp = self.client.messages.create(
             model=self.model,
-            max_tokens=4096,
+            max_tokens=8192,  # room for a summary per item
             system=SYSTEM,
             tools=[TOOL],
             tool_choice={"type": "tool", "name": "report"},

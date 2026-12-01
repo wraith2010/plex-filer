@@ -156,7 +156,7 @@ class Filer:
             self._error(f"copy failed for {c.rel}: {e} (will retry next run)")
             return
         self._record(c.key, "filed", str(dest))
-        self.notifier.add_filed(str(dest.relative_to(library)))
+        self.notifier.add_filed(mode, ident, str(dest.relative_to(library)))
         self._delete_source(c.path, c.rel)  # only reached once the copy is verified
 
     # --------------------------------------------------------------- helpers

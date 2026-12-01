@@ -5,24 +5,65 @@ import logging
 import os
 import smtplib
 import socket
+import textwrap
 from dataclasses import dataclass, field
 from email.message import EmailMessage
 
 from .config import Config
+from .identify import Identity
 
 log = logging.getLogger("plex-filer")
+
+
+SUBJECT_MAX = 110  # characters; keep the subject readable in an inbox list
+WRAP = 76
+
+
+@dataclass
+class FiledItem:
+    mode: str  # "tv" | "movie"
+    title: str
+    year: int | None
+    season: int | None
+    episode: int | None
+    episode_end: int | None
+    summary: str
+    dest: str  # path relative to the library
+
+    @property
+    def episode_code(self) -> str:
+        code = f"S{self.season or 0:02d}E{self.episode or 0:02d}"
+        if self.episode_end:
+            code += f"-E{self.episode_end:02d}"
+        return code
+
+    @property
+    def display_title(self) -> str:
+        return f"{self.title} ({self.year})" if self.year else self.title
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def _wrap(text: str, indent: str) -> str:
+    return textwrap.fill(text, WRAP, initial_indent=indent, subsequent_indent=indent)
 
 
 @dataclass
 class Notifier:
     cfg: Config
-    filed: list[str] = field(default_factory=list)
+    filed: list[FiledItem] = field(default_factory=list)
     review: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
     # ------------------------------------------------------------ collection
-    def add_filed(self, label: str) -> None:
-        self.filed.append(label)
+    def add_filed(self, mode: str, ident: Identity, dest: str) -> None:
+        self.filed.append(FiledItem(
+            mode=mode, title=ident.title or dest, year=ident.year,
+            season=ident.season, episode=ident.episode, episode_end=ident.episode_end,
+            summary=ident.summary, dest=dest,
+        ))
 
     def add_review(self, rel: str, reason: str) -> None:
         self.review.append(f"{rel}  ({reason})")
@@ -35,25 +76,90 @@ class Notifier:
     def has_content(self) -> bool:
         return bool(self.filed or self.review or self.errors)
 
-    def build(self) -> tuple[str, str]:
-        problems = len(self.review) + len(self.errors)
-        if problems:
-            subject = f"Plex: ATTENTION - {len(self.errors)} error(s), {len(self.review)} for review"
-            if self.filed:
-                subject += f", {len(self.filed)} filed"
-        else:
-            subject = f"Plex: {len(self.filed)} new item{'s' if len(self.filed) != 1 else ''} filed"
+    @property
+    def episodes(self) -> list[FiledItem]:
+        return sorted((f for f in self.filed if f.mode == "tv"),
+                      key=lambda f: (f.title.lower(), f.season or 0, f.episode or 0))
 
-        parts: list[str] = []
+    @property
+    def movies(self) -> list[FiledItem]:
+        return sorted((f for f in self.filed if f.mode == "movie"), key=lambda f: f.title.lower())
+
+    def _counts(self) -> str:
+        eps, movies = len(self.episodes), len(self.movies)
+        parts = []
+        if eps:
+            parts.append(_plural(eps, "episode"))
+        if movies:
+            parts.append(_plural(movies, "movie"))
+        return " + ".join(parts)
+
+    def _titles(self) -> list[str]:
+        """Distinct shows then movies, in first-seen order, for the subject."""
+        seen: dict[str, None] = {}
+        for f in self.episodes:
+            seen.setdefault(f.title)
+        for f in self.movies:
+            seen.setdefault(f.title)
+        return list(seen)
+
+    def subject(self) -> str:
+        problems = []
         if self.errors:
-            parts.append("ERRORS\n" + "\n".join(f"  ! {e}" for e in self.errors))
+            problems.append(_plural(len(self.errors), "error"))
         if self.review:
-            parts.append(f"NEEDS REVIEW (in {self.cfg.review_dir})\n"
-                         + "\n".join(f"  ? {r}" for r in self.review))
+            problems.append(f"{len(self.review)} for review")
+
+        if not self.filed:
+            return "Plex: ATTENTION - " + ", ".join(problems)
+        head = f"Plex: {self._counts()} filed"
+        if problems:
+            return f"{head} | ATTENTION: {', '.join(problems)}"
+
+        # Nothing wrong: name what arrived, as many titles as fit.
+        titles = self._titles()
+        shown: list[str] = []
+        for i, t in enumerate(titles):
+            rest = len(titles) - i - 1
+            more = f" +{rest} more" if rest else ""
+            if len(f"{head} - {', '.join(shown + [t])}{more}") > SUBJECT_MAX and shown:
+                return f"{head} - {', '.join(shown)} +{len(titles) - len(shown)} more"
+            shown.append(t)
+        return f"{head} - {', '.join(shown)}"
+
+    def build(self) -> tuple[str, str]:
+        parts: list[str] = []
         if self.filed:
-            parts.append("NEW CONTENT\n" + "\n".join(f"  + {f}" for f in self.filed))
+            parts.append(f"New in Plex: {self._counts()}.")
+        if self.errors:
+            parts.append(f"ERRORS ({len(self.errors)})\n"
+                         + "\n".join(f"  ! {e}" for e in self.errors))
+        if self.review:
+            parts.append(f"NEEDS REVIEW ({len(self.review)}, in {self.cfg.review_dir})\n"
+                         + "\n".join(f"  ? {r}" for r in self.review))
+
+        if eps := self.episodes:
+            lines = [f"TV EPISODES ({len(eps)})"]
+            show = None
+            for f in eps:
+                if f.title != show:
+                    show = f.title
+                    lines.append(f"\n  {f.display_title}")
+                lines.append(f"    {f.episode_code}")
+                if f.summary:
+                    lines.append(_wrap(f.summary, " " * 6))
+            parts.append("\n".join(lines))
+
+        if movies := self.movies:
+            lines = [f"MOVIES ({len(movies)})"]
+            for f in movies:
+                lines.append(f"\n  {f.display_title}")
+                if f.summary:
+                    lines.append(_wrap(f.summary, " " * 4))
+            parts.append("\n".join(lines))
+
         parts.append(f"-- plex-filer on {socket.gethostname()}")
-        return subject, "\n\n".join(parts)
+        return self.subject(), "\n\n".join(parts)
 
     # ------------------------------------------------------------------ send
     def send(self, force_subject: str | None = None, force_body: str | None = None) -> bool:
