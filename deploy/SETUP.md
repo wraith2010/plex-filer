@@ -131,7 +131,8 @@ can run commands as root in this CT. The CT is unprivileged, which keeps that aw
 
 ## Operations
 - Review queue: `/data/stage/review/<date>/` holds the file plus `<file>.json` with Claude's guess and why it was rejected.
-  File it by hand, or re-queue it after fixing the cause: for TV, `touch` the original in the source dir;
+  The run's email lists each file with the problem, Claude's guess and reasoning, and ready-to-paste commands
+  for each fix (file it at the suggested path, retry, or delete). File it by hand, or re-queue it after fixing the cause: for TV, `touch` the original in the source dir;
   for movies (whose source copy has been deleted), move the file back into `/data/stage/movies` and `touch` it.
 - Movie source is drained (`delete_movie_source = true`): once a movie is filed, found to be a duplicate,
   quarantined for review, or judged junk, it is deleted from `/data/stage/movies`, and release folders left

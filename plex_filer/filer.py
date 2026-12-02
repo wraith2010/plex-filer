@@ -12,7 +12,8 @@ from .config import Config
 from .identify import Identifier, Identity
 from .ledger import Ledger
 from .naming import LibraryIndex, movie_dest, tv_dest
-from .notify import Notifier
+from .notify import (LOW_CONFIDENCE, NO_ANSWER, NO_EPISODE, UNSAFE_DEST, WRONG_KIND,
+                     Notifier, ReviewItem)
 
 log = logging.getLogger("plex-filer")
 
@@ -113,22 +114,24 @@ class Filer:
     def _handle(self, mode: str, c: Candidate, ident: Identity | None,
                 library: Path, index: LibraryIndex) -> None:
         if ident is None:
-            return self._review(c, ident, "no answer from Claude")
+            return self._review(mode, c, ident, NO_ANSWER, "no answer from Claude")
         if ident.kind == "junk":
             log.info("Junk per Claude (%s): %s", ident.notes, c.rel)
             self._record(c.key, "junk")
             return self._delete_source(c.path, c.rel)
         if ident.confidence < self.cfg.min_confidence:
-            return self._review(c, ident, f"low confidence {ident.confidence:.2f}")
+            return self._review(mode, c, ident, LOW_CONFIDENCE,
+                                f"low confidence {ident.confidence:.2f}", index)
 
         want = "episode" if mode == "tv" else "movie"
         if ident.kind != want or not ident.title:
-            return self._review(c, ident, f"identified as {ident.kind!r}, expected {want!r}")
+            return self._review(mode, c, ident, WRONG_KIND,
+                                f"identified as {ident.kind!r}, expected {want!r}", index)
 
         ext = c.path.suffix
         if mode == "tv":
             if ident.season is None or ident.episode is None:
-                return self._review(c, ident, "missing season/episode")
+                return self._review(mode, c, ident, NO_EPISODE, "missing season/episode")
             folder = index.resolve(ident.title, ident.year)
             dest = tv_dest(library, folder, ident.season, ident.episode, ident.episode_end,
                            ext, self.cfg.pad_season_folder)
@@ -139,7 +142,7 @@ class Filer:
 
         # Keep the destination inside the library no matter what Claude returned.
         if library.resolve() not in dest.resolve().parents:
-            return self._review(c, ident, "destination escaped library")
+            return self._review(mode, c, ident, UNSAFE_DEST, "destination escaped library")
 
         if dest.exists():
             log.info("Already in library (%s): %s", dest.name, c.rel)
@@ -171,7 +174,29 @@ class Filer:
         finally:
             tmp.unlink(missing_ok=True)
 
-    def _review(self, c: Candidate, ident: Identity | None, reason: str) -> None:
+    def _suggest(self, mode: str, ident: Identity | None, ext: str,
+                 index: LibraryIndex | None) -> str:
+        """Where the file would go if Claude's guess is right, for the review email."""
+        if ident is None or not ident.title:
+            return ""
+        if ident.kind == "movie":
+            library = self.cfg.movie_library
+            dest = movie_dest(library, ident.title, ident.year, ext)
+        elif ident.kind == "episode" and ident.season is not None and ident.episode is not None:
+            library = self.cfg.tv_library
+            if mode != "tv" or index is None:
+                index = LibraryIndex.from_dir(library)
+            folder = index.resolve(ident.title, ident.year)
+            dest = tv_dest(library, folder, ident.season, ident.episode, ident.episode_end,
+                           ext, self.cfg.pad_season_folder)
+        else:
+            return ""
+        if library.resolve() not in dest.resolve().parents:
+            return ""
+        return dest.as_posix()
+
+    def _review(self, mode: str, c: Candidate, ident: Identity | None, code: str,
+                reason: str, index: LibraryIndex | None = None) -> None:
         log.warning("Review (%s): %s", reason, c.rel)
         if self.dry_run:
             return self._delete_source(c.path, c.rel)  # logs only
@@ -193,7 +218,9 @@ class Filer:
             self._error(f"could not quarantine {c.rel}: {e} (will retry next run)")
             return
         self._record(c.key, "review", str(dest))
-        self.notifier.add_review(c.rel, reason)
+        self.notifier.add_review(ReviewItem(
+            mode=mode, source=c.rel, code=code, reason=reason, held=dest.as_posix(),
+            ident=ident, suggested=self._suggest(mode, ident, c.path.suffix, index)))
         self._delete_source(c.path, c.rel)  # the review copy is now the only one
 
     # ------------------------------------------------------------- draining

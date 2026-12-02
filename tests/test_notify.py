@@ -1,7 +1,8 @@
 """Summary email: subject line counts and per-item content summaries."""
 from plex_filer.config import Config
 from plex_filer.identify import Identity
-from plex_filer.notify import SUBJECT_MAX, Notifier
+from plex_filer.notify import (LOW_CONFIDENCE, NO_ANSWER, SUBJECT_MAX, WRONG_KIND, Notifier,
+                               ReviewItem)
 
 
 def ident(title, year=None, season=None, episode=None, episode_end=None, summary="", kind="episode"):
@@ -43,11 +44,11 @@ def test_subject_flags_problems():
     n = notifier()
     n.add_filed("tv", ident("The Boys", 2019, 4, 1), "x")
     n.add_error("boom")
-    n.add_review("a.mkv", "low confidence 0.50")
+    n.add_review(ReviewItem("tv", "a.mkv", NO_ANSWER, "no answer"))
     assert n.build()[0] == "Plex: 1 episode filed | ATTENTION: 1 error, 1 for review"
 
     only = notifier()
-    only.add_review("a.mkv", "low confidence 0.50")
+    only.add_review(ReviewItem("tv", "a.mkv", NO_ANSWER, "no answer"))
     assert only.build()[0] == "Plex: ATTENTION - 1 for review"
 
 
@@ -70,3 +71,46 @@ def test_summary_parsed_from_claude_output():
     assert Identity.from_raw(raw).summary == "A heist thriller."
     del raw["summary"]
     assert Identity.from_raw(raw).summary == ""
+
+
+HELD = "/data/stage/review/2026-12-01/Some.Film.1080p.mkv"
+
+
+def test_review_low_confidence_movie_explains_guess_and_fixes():
+    n = notifier()
+    guess = Identity(id=0, kind="movie", title="Some Film", year=2019, season=None, episode=None,
+                     episode_end=None, confidence=0.55, notes="Two films share this title.")
+    n.add_review(ReviewItem("movie", "Some.Film.1080p/Some.Film.1080p.mkv", LOW_CONFIDENCE,
+                            "low confidence 0.55", HELD, guess,
+                            "/mnt/plex/movies/Some Film (2019).mkv"))
+    body = n.build()[1]
+    assert "? Some.Film.1080p/Some.Film.1080p.mkv" in body
+    assert "only 0.55 sure" in body and "0.80" in body
+    assert 'movie "Some Film (2019)", confidence 0.55' in body
+    assert '"Two films share this title."' in body
+    assert f"Now at:  {HELD}" in body
+    assert f"mv {HELD} '/mnt/plex/movies/Some Film (2019).mkv'" in body
+    assert "/data/stage/movies/Correct Title (Year).mkv" in body  # rename-and-retry option
+    assert f"rm {HELD}" in body
+
+
+def test_review_tv_retry_touches_original_in_seeding_dir():
+    n = notifier()
+    n.add_review(ReviewItem("tv", "Show.S01E02/Show.S01E02.mkv", NO_ANSWER, "no answer",
+                            "/data/stage/review/2026-12-01/Show.S01E02.mkv"))
+    body = n.build()[1]
+    assert "Claude:  no result" in body
+    assert ("touch /data/stage/tvshows/Show.S01E02/Show.S01E02.mkv"
+            " && rm /data/stage/review/2026-12-01/Show.S01E02.mkv") in body
+
+
+def test_review_movie_in_tv_folder_offers_movie_filer():
+    n = notifier()
+    guess = Identity(id=0, kind="movie", title="Heat", year=1995, season=None, episode=None,
+                     episode_end=None, confidence=0.95, notes="A film.")
+    n.add_review(ReviewItem("tv", "Heat.1995.mkv", WRONG_KIND, "identified as 'movie'",
+                            "/data/stage/review/d/Heat.1995.mkv", guess,
+                            "/mnt/plex/movies/Heat (1995).mkv"))
+    body = n.build()[1]
+    assert "thinks this is a movie" in body
+    assert "mv /data/stage/review/d/Heat.1995.mkv /data/stage/movies/Heat.1995.mkv" in body
