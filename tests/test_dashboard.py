@@ -356,3 +356,30 @@ def test_password(web):
     assert fetch(base + "/", headers={"Authorization": f"Basic {bad}"})[0] == 401
     good = base64.b64encode(b"anyone:s3cret").decode()
     assert fetch(base + "/", headers={"Authorization": f"Basic {good}"})[0] == 200
+
+
+def test_async_actions_answer_in_json(web):
+    cfg, run, start = web
+    make(cfg.movie_source / "Heat.mkv")
+    run({"Heat.mkv": movie("Heat", 1995, conf=0.5)})
+    base = start()
+    (h,) = ReviewQueue(cfg, Ledger(cfg.db_path)).items()
+    host = base.split("//")[1]
+    hdrs = {"Origin": f"http://{host}", "Accept": "application/json"}
+    form = urllib.parse.urlencode({"id": h.id, "action": "file_suggested"}).encode()
+
+    status, body, _ = fetch(base + "/review", form, hdrs)
+    r = json.loads(body)
+    assert status == 200 and r["ok"] and "Heat (1995).mkv" in r["msg"]
+    r = json.loads(fetch(base + "/review", form, hdrs)[1])  # already filed
+    assert not r["ok"] and r["err"]
+
+
+def test_status_api(web):
+    cfg, run, start = web
+    make(cfg.movie_source / "Odd.mkv")
+    run({})
+    base = start()
+    s = json.loads(fetch(base + "/api/status")[1])
+    assert s["review"] == 1 and s["last"]["id"] == 1 and s["last"]["finished"]
+    assert s["running"] is False
