@@ -383,3 +383,11 @@ def test_status_api(web):
     s = json.loads(fetch(base + "/api/status")[1])
     assert s["review"] == 1 and s["last"]["id"] == 1 and s["last"]["finished"]
     assert s["running"] is False
+
+
+def test_favicon(web):
+    cfg, run, start = web
+    base = start()
+    status, body, headers = fetch(base + "/favicon.svg")
+    assert status == 200 and headers["Content-Type"] == "image/svg+xml" and body.startswith("<svg")
+    assert 'href="/favicon.svg"' in fetch(base + "/")[1]

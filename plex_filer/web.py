@@ -192,6 +192,15 @@ def icon(name: str, cls: str = "ic") -> str:
 
 
 # ------------------------------------------------------------------- layout
+# The sidebar logo as the tab icon: rounded square, violet-to-pink, white play triangle.
+FAVICON = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+    '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">'
+    '<stop offset="0" stop-color="#7b6cff"/><stop offset="1" stop-color="#c56bff"/></linearGradient></defs>'
+    '<rect width="32" height="32" rx="8" fill="url(#g)"/>'
+    '<path d="M12.5 9.5v13l10.5-6.5z" fill="#fff" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/>'
+    '</svg>')
+
 CSS = """
 :root{color-scheme:light dark;
 --bg:#f4f5f9;--surface:#fff;--surface2:#f0f2f7;--line:#e2e5ee;--line2:#d5d9e4;--text:#151821;--muted:#677089;--dim:#9aa1b4;
@@ -588,6 +597,7 @@ class App:
         return (
             "<!DOCTYPE html><html lang=en><head><meta charset=utf-8>"
             "<meta name=viewport content='width=device-width,initial-scale=1'>"
+            '<link rel=icon type="image/svg+xml" href="/favicon.svg">'
             f"<title>{e(title)} · plex-filer</title><style>{CSS}</style></head><body>"
             "<div class=progress id=progress></div><div class=app>"
             f'<aside class=side><a class=brand href="/"><span class=logo>{icon("play")}</span>'
@@ -955,13 +965,15 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
+        headers = headers or {}
+        if "Cache-Control" not in headers:
+            self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "same-origin")
         self.send_header("Content-Security-Policy",
                          "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
                          "img-src 'self' data:; frame-ancestors 'none'; form-action 'self'")
-        for k, v in (headers or {}).items():
+        for k, v in headers.items():
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(data)
@@ -1039,8 +1051,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(app.preview(q))
             if path == "/api/status":
                 return self._json(app.status())
-            if path == "/favicon.ico":
-                return self._send(204, "")
+            if path in ("/favicon.svg", "/favicon.ico"):  # .ico: tools that ask without reading the page
+                return self._send(200, FAVICON, "image/svg+xml", {"Cache-Control": "max-age=86400"})
             self._not_found()
         except Exception:
             log.exception("error serving %s", self.path)
