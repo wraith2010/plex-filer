@@ -195,7 +195,7 @@ class Notifier:
             label = f"Retry (picked up after {age} min):"
         return label, f"mv {_q(r.held)} {_q(dest)} && touch {_q(dest)}"
 
-    def _review_fixes(self, r: ReviewItem) -> tuple[str, list[tuple[str, str]]]:
+    def review_fixes(self, r: ReviewItem) -> tuple[str, list[tuple[str, str]]]:
         """(problem explanation, [(option label, shell command)])."""
         ident = r.ident
         fixes: list[tuple[str, str]] = []
@@ -255,7 +255,7 @@ class Notifier:
         return problem, fixes
 
     def _review_entry(self, r: ReviewItem) -> str:
-        problem, fixes = self._review_fixes(r)
+        problem, fixes = self.review_fixes(r)
         pad = " " * 15
         from_dir = self.cfg.tv_source if r.mode == "tv" else self.cfg.movie_source
         lines = [f"  ? {r.source}",

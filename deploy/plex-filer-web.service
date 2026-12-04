@@ -1,0 +1,24 @@
+[Unit]
+Description=plex-filer web dashboard (run history, review queue)
+After=network-online.target local-fs.target
+Wants=network-online.target
+RequiresMountsFor=/data/stage /mnt/plex
+
+[Service]
+Type=simple
+User=plexfiler
+Group=plexfiler
+EnvironmentFile=/etc/plex-filer/env
+WorkingDirectory=/opt/plex-filer
+ExecStart=/opt/plex-filer/venv/bin/python -m plex_filer.web -c /etc/plex-filer/config.toml
+Restart=on-failure
+RestartSec=5
+# Same sandbox as the filer: it moves review files into the library and back to the sources.
+# (NoNewPrivileges does not block "Run now": that goes through polkit over D-Bus, not setuid.)
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/mnt/plex /data/stage /var/lib/plex-filer
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
