@@ -129,8 +129,48 @@ can run commands as root in this CT. The CT is unprivileged, which keeps that aw
 ### 7d. Test it
 **Actions → CI/CD → Run workflow** on `main`. Check the deploy log, then `cat /opt/plex-filer/DEPLOYED`.
 
+## 8. Web dashboard
+
+`http://<ct-ip>:8085/` shows:
+- **Overview:** review count, the last and next run, errors from the past week, recent activity.
+- **Runs:** every run, and for each run what happened to every file (with Claude's answer) plus its full log.
+- **Review:** the review queue, with buttons for each fix:
+  - file it where Claude suggested
+  - file it under a name you type (the destination is previewed as you type)
+  - retry it (renamed first, for movies)
+  - send a TV-folder movie to the movie filer
+  - delete it
+
+  A retried file is picked up on the very next run.
+- **Pending:** videos in the source folders not handled yet, and why (still downloading, queued, sample, or stuck).
+- **Search:** where a file went. It searches the run history and the ledger of everything ever handled.
+
+Fixes take the filer's lock, so they never race a run. If a run is in progress, you're asked to try again in a minute.
+
+### 8a. Install
+The unit is installed by `plex-filer-deploy`, but **re-copy the deploy script first**, because it now installs
+and restarts the dashboard (see 7c):
+
+    install -m 755 -o root -g root deploy/plex-filer-deploy /usr/local/sbin/plex-filer-deploy
+    plex-filer-deploy ./plex-filer          # or push to main and let CI run it
+    echo 'WEB_PASSWORD=pick-a-password' >> /etc/plex-filer/env
+    systemctl enable --now plex-filer-web.service
+    journalctl -u plex-filer-web -f
+
+Log in with any user name and `WEB_PASSWORD`. Without it, anyone who can reach port 8085 can file and
+delete review items. To keep it on the CT only, set `web_bind = "127.0.0.1"` and use an SSH tunnel or a
+reverse proxy. The port and address are in the `[web]` section of the config.
+
+### 8b. "Run now" button (optional)
+This button starts `plex-filer.service` without waiting for the timer. The `plexfiler` user needs permission
+to do that, and only that. A polkit rule grants it:
+
+    apt install -y polkitd
+    install -m 644 deploy/50-plex-filer.rules /etc/polkit-1/rules.d/
+    sudo -u plexfiler systemctl start --no-block plex-filer.service   # should not ask for a password
+
 ## Operations
-- Review queue: `/data/stage/review/<date>/` holds the file plus `<file>.json` with Claude's guess and why it was rejected.
+- Review queue: easiest from the dashboard (section 8). On disk, `/data/stage/review/<date>/` holds the file plus `<file>.json` with Claude's guess and why it was rejected.
   The run's email lists each file with the problem, Claude's guess and reasoning, and ready-to-paste commands
   for each fix (file it at the suggested path, retry, or delete). File it by hand, or re-queue it after fixing the cause: for TV, `touch` the original in the source dir;
   for movies (whose source copy has been deleted), move the file back into `/data/stage/movies` and `touch` it.

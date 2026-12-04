@@ -42,7 +42,7 @@ cp -r "$SRC/plex_filer" "$STAGE/plex_filer"
 find "$STAGE" -name __pycache__ -prune -exec rm -rf {} +
 chown -R root:root "$STAGE"
 chmod -R a+rX,go-w "$STAGE"
-(cd "$STAGE" && runuser -u "$SVC_USER" -- "$VENV/bin/python" -c "import plex_filer.__main__")
+(cd "$STAGE" && runuser -u "$SVC_USER" -- "$VENV/bin/python" -c "import plex_filer.__main__, plex_filer.web")
 
 # 3. Swap it in.
 rm -rf "$APP/plex_filer.old"
@@ -53,7 +53,7 @@ cp "$SRC/requirements.txt" "$APP/requirements.txt"
 
 # 4. systemd units: install only if they changed. Enabling the timer stays a manual step.
 reload=0
-for unit in plex-filer.service plex-filer.timer; do
+for unit in plex-filer.service plex-filer.timer plex-filer-web.service; do
   if ! cmp -s "$SRC/deploy/$unit" "/etc/systemd/system/$unit"; then
     install -m 644 -o root -g root "$SRC/deploy/$unit" "/etc/systemd/system/$unit"
     echo "updated $unit"
@@ -61,6 +61,9 @@ for unit in plex-filer.service plex-filer.timer; do
   fi
 done
 if (( reload )); then systemctl daemon-reload; fi
+
+# 5. The dashboard is long-running: restart it onto the new code (only if it is running).
+systemctl try-restart plex-filer-web.service
 
 echo "$SHA $(date -Is)" > "$APP/DEPLOYED"
 echo "deployed $SHA"

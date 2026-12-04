@@ -171,3 +171,35 @@ def test_tv_source_is_never_drained(env):
                                  "season": 1, "episode": 1, "confidence": 0.95}})
     assert (cfg.tv_library / "The Boys (2019)").is_dir()
     assert ep.exists()
+
+
+@pytest.mark.parametrize("rel,title,year,ok", [
+    ("Heat.1995.1080p.BluRay.x264-GRP/Heat.1995.1080p.BluRay.x264-GRP.mkv", "Heat", 1995, True),
+    ("The.Thing.1982.REMASTERED.mkv", "The Thing", 1982, True),
+    ("Mission.Impossible.1996.2160p.mkv", "Mission: Impossible", 1996, True),
+    ("Blade.Runner.2049.2017.mkv", "Blade Runner 2049", 2017, True),
+    ("Dune.1984.mkv", "Dune", 2021, False),          # path year names another version
+    ("Dune.mkv", "Dune", 2021, False),               # no year in the path
+    ("Movie.2010.mkv", "Inception", 2010, False),    # title not in the path
+    ("Heat.19951.mkv", "Heat", 1995, False),         # year must stand alone
+])
+def test_path_confirms_movie(rel, title, year, ok):
+    ident = Identity(id=0, kind="movie", title=title, year=year, season=None, episode=None,
+                     episode_end=None, confidence=0.6, notes="")
+    assert filer_mod.path_confirms_movie(rel, ident) is ok
+
+
+def test_low_confidence_movie_named_in_path_is_filed(env):
+    cfg, run = env
+    make(cfg.movie_source / "Heat.1995.1080p.mkv")
+    make(cfg.movie_source / "Dune.mkv")
+    make(cfg.movie_source / "Up.2009.mkv")
+
+    f = run({
+        "Heat.1995.1080p.mkv": movie("Heat", 1995, conf=0.6),   # path agrees: filed
+        "Dune.mkv": movie("Dune", 2021, conf=0.6),              # no year in path: review
+        "Up.2009.mkv": movie("Up", 2009, conf=0.3),             # under the floor: review
+    })
+
+    assert (cfg.movie_library / "Heat (1995).mkv").exists()
+    assert f.stats["filed"] == 1 and f.stats["review"] == 2

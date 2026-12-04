@@ -5,6 +5,9 @@
 model = "claude-haiku-5-5"
 batch_size = 20
 min_confidence = 0.8        # below this, the file goes to review instead of the library
+# Movies whose path already contains the identified title AND year are filed at
+# this confidence or above, even under min_confidence. 1.0 = always use min_confidence.
+movie_path_match_confidence = 0.5
 
 [paths]
 tv_source     = "/data/stage/tvshows"
@@ -32,3 +35,10 @@ pad_season_folder = false   # false: "Season 4" (matches current library)  true:
 # Release folders left with only .nfo/.srt/.jpg-style clutter are removed too.
 # TV is never drained (its source is the seeding dir).
 delete_movie_source = true
+
+[web]
+# Dashboard: run history and logs, pending files, and the review queue with one-click fixes.
+# Login: set WEB_PASSWORD in /etc/plex-filer/env (any user name). Unset = no login.
+web_bind = "0.0.0.0"
+web_port = 8085
+history_days = 90           # runs (and their file outcomes and logs) older than this are deleted

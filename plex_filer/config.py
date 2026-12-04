@@ -12,6 +12,9 @@ class Config:
     api_key_env: str = "ANTHROPIC_API_KEY"
     batch_size: int = 20
     min_confidence: float = 0.8
+    # A movie whose release path itself contains Claude's title and year is filed
+    # at this confidence or above, even under min_confidence. 1.0 or more turns it off.
+    movie_path_match_confidence: float = 0.5
 
     # Paths
     tv_source: Path = Path("/data/stage/tvshows")
@@ -47,6 +50,13 @@ class Config:
         ".nfo", ".txt", ".srt", ".sub", ".idx", ".ass", ".ssa", ".sfv", ".md5",
         ".jpg", ".jpeg", ".png", ".gif", ".url", ".nzb", ".exe", ".parts",
     )
+
+    # Run history kept for the web dashboard (ledger entries are kept forever).
+    history_days: int = 90
+
+    # Web dashboard (python -m plex_filer.web). Set WEB_PASSWORD in the env file to require a login.
+    web_bind: str = "0.0.0.0"
+    web_port: int = 8085
 
     @property
     def db_path(self) -> Path:

@@ -32,7 +32,9 @@ jobs:
         run: shellcheck deploy/plex-filer-deploy
 
       - name: Smoke test the CLI
-        run: python -m plex_filer --help
+        run: |
+          python -m plex_filer --help
+          python -m plex_filer.web --help
 
       - name: Tests
         run: pytest -q

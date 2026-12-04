@@ -19,7 +19,13 @@ Rules:
 - For TV, season and episode are integers. Double episodes (S01E01E02, S01E01-E02) -> episode and episode_end. Daily/date-based shows without S/E numbers: kind="unknown".
 - kind="junk" for samples, trailers, extras, featurettes, or anything that is not the main episode/movie.
 - kind="unknown" if you cannot tell what it is. Do not guess.
-- confidence is 0.0-1.0: how sure you are that title, year, season, and episode are all correct. Lower it when you are relying on memory rather than the path, or when the title is ambiguous (remakes, same-name shows).
+- confidence is 0.0-1.0: how sure you are that the fields that apply are correct. For an episode that is title, year, season and episode. For a movie it is title and year only: season and episode do not apply to movies and must not lower a movie's confidence.
+  Calibrate it like this:
+  0.95+  the path spells out the title and year (or S/E) and there is one obvious match, e.g. "Heat.1995.1080p.BluRay.x264" -> Heat (1995).
+  0.85-0.95  the title is clear from the path and you supply a missing year or fix the spelling from knowledge you are sure of.
+  0.5-0.8  the title is ambiguous: several films or shows share it and nothing in the path picks one, or you are inferring a title from a garbled name.
+  below 0.5  you are mostly guessing.
+  A title that has been remade is NOT ambiguous when the path's year picks one version.
 - "summary": for episodes and movies, one or two plain sentences on what it is about, for a "new in your library" email. For an episode, describe that episode if you know it; otherwise describe the show and say nothing about the episode. For a movie, a spoiler-free premise. Never invent plot details; leave it empty if you do not know the title. Empty for junk/unknown.
 - Return exactly one result per input id."""
 
