@@ -161,6 +161,16 @@ class History:
             "SELECT * FROM events WHERE source LIKE ? ESCAPE '!' OR dest LIKE ? ESCAPE '!' "
             "OR detail LIKE ? ESCAPE '!' ORDER BY id DESC LIMIT ?", (like, like, like, limit))]
 
+    def totals(self, days: int = 7) -> dict[str, int]:
+        """Filer.stats summed over the runs of the last `days` days, plus 'runs'."""
+        out: dict[str, int] = {"runs": 0}
+        for (stats,) in self.db.execute("SELECT stats FROM runs WHERE started > ? AND stats IS NOT NULL",
+                                        (time.time() - days * 86400,)):
+            out["runs"] += 1
+            for k, v in json.loads(stats).items():
+                out[k] = out.get(k, 0) + int(v)
+        return out
+
     def recent_errors(self, days: int = 7) -> list[dict]:
         """Error messages from recent runs, newest first: [{run_id, ts, msg}]."""
         out = []
