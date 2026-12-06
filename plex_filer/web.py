@@ -30,9 +30,12 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 from .config import Config, load_config
+from .feed import last_run
 from .history import History
 from .ledger import Ledger
+from .naming import parse_episode_tag
 from .review import ActionError, Held, ReviewQueue
+from .shows import ShowStore
 
 log = logging.getLogger("plex-filer.web")
 
@@ -81,10 +84,11 @@ def fpath(p: str | Path | None) -> str:
 OUTCOME_CLASS = {
     "filed": "ok", "web:filed": "ok", "duplicate": "muted", "junk": "muted",
     "source_deleted": "muted", "review": "warn", "retry_later": "warn",
-    "error": "bad", "web:retry": "info", "web:deleted": "muted",
+    "error": "bad", "web:retry": "info", "web:deleted": "muted", "web:refetch": "info",
 }
 OUTCOME_LABEL = {
     "web:filed": "filed by you", "web:retry": "retried by you", "web:deleted": "deleted by you",
+    "web:refetch": "re-fetched by you",
     "source_deleted": "source deleted", "retry_later": "retry later",
 }
 
@@ -186,6 +190,9 @@ def icon(name: str, cls: str = "ic") -> str:
         "trash": '<path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/>',
         "edit": '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
         "terminal": '<path d="m4 17 6-6-6-6M12 19h8"/>',
+        "people": '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/>'
+                  '<path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M18 14.3a6.5 6.5 0 0 1 3.5 5.7"/>',
+        "rss": '<path d="M4 11a9 9 0 0 1 9 9M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1.2" fill="currentColor"/>',
     }
     return (f'<svg class="{cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" '
             f'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{paths[name]}</svg>')
@@ -397,6 +404,34 @@ background:#0b0d12;color:#cfd5e2;border-radius:var(--radius);padding:14px 0;over
 .search input{width:100%;height:44px;padding-left:40px;font-size:15px;border-radius:12px;box-shadow:var(--shadow)}
 .pager{margin-top:14px}
 
+/* shows, people, fixes */
+.pad{padding:16px 20px}
+.panel.pad + .panel.pad,.panel.pad + .panel,.panel + .panel.pad{margin-top:14px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.row .spacer{flex:1}
+form.inline{display:inline-flex;margin:0}
+.cb{display:inline-flex;gap:7px;align-items:center;cursor:pointer}
+input[type=checkbox]{height:auto;width:16px;height:16px;padding:0;accent-color:var(--accent)}
+.checks{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:6px}
+.settings{display:flex;flex-direction:column;gap:12px}
+.settings .grid{display:grid;grid-template-columns:150px minmax(0,1fr);gap:10px 14px;align-items:center;max-width:820px}
+.settings .grid label{color:var(--muted);font-size:13px}
+.settings input:not([type]),.settings input[name]{max-width:420px}
+input.n{width:76px}
+.lbl{color:var(--muted);font-size:12.5px}
+.prog{width:160px;height:7px;border-radius:7px;background:var(--line2);overflow:hidden}
+.prog span{display:block;height:100%;background:var(--ok);border-radius:7px}
+.feedinfo .k,.person .k{font-size:11.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);font-weight:600}
+.feedinfo{margin-bottom:18px}
+.bad-text{color:var(--bad)}
+button.small{height:28px;padding:0 10px;font-size:12.5px}
+a.btn{color:var(--text);height:30px;font-size:13px}
+a.btn:hover{text-decoration:none;background:var(--surface2)}
+a.btn .ic{width:14px;height:14px}
+tr.dimrow td{opacity:.6}
+.note .ic{width:13px;height:13px;vertical-align:-2px}
+code{font-family:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px}
+
 /* toasts */
 #toasts{position:fixed;right:20px;bottom:20px;display:flex;flex-direction:column;gap:10px;z-index:60;width:min(400px,calc(100vw - 40px))}
 .toast{display:flex;gap:11px;align-items:flex-start;padding:12px 14px;border-radius:12px;background:var(--surface);color:var(--text);
@@ -476,6 +511,8 @@ document.addEventListener('submit',async ev=>{
  btn.classList.remove('armed');
  if(r.err){toast('bad',r.err);btn.innerHTML=label;btns.forEach(b=>b.disabled=false);scope.classList.remove('busy');
   if(f.dataset.kind==='run'){runBase=null;setStatus({...state,starting:false});}return;}
+ if(f.dataset.reload!==undefined){const to=r.back||location.pathname+location.search;
+  location.href=to+(to.includes('?')?'&':'?')+'msg='+encodeURIComponent(r.msg);return;}
  if(scope.matches('[data-item]')){toast('ok',r.msg);removeItem(scope);}
  else if(f.dataset.kind==='run'){toast('info',r.msg);btn.innerHTML=label;btns.forEach(b=>b.disabled=false);scope.classList.remove('busy');
   fast=40;clearTimeout(timer);timer=setTimeout(poll,1500);}
@@ -585,7 +622,8 @@ class App:
     def page(self, title: str, body: str, active: str = "", status: dict | None = None) -> str:
         status = status or self.status()
         tabs = [("/", "Overview", "overview"), ("/review", "Review", "review"), ("/runs", "Runs", "runs"),
-                ("/pending", "Pending", "pending"), ("/search", "Search", "search")]
+                ("/pending", "Pending", "pending"), ("/shows", "Shows", "tv"), ("/people", "People", "people"),
+                ("/search", "Search", "search")]
         nav = "".join(
             f'<a href="{h}" class="{"on" if h == active else ""}">{icon(i)}<span class=l>{t}</span>'
             + (f'<span class=count data-review-count data-n="{status["review"]}">{status["review"]}</span>'
@@ -644,6 +682,17 @@ class App:
         cards.append(stat("Filed this week", week.get("filed", 0),
                           f'{week.get("review", 0)} review · {week.get("duplicate", 0)} duplicate · '
                           f'{week["runs"]} runs', "/runs", "check"))
+        store = ShowStore(self.cfg.db_path)
+        try:
+            feed_on = any(s.feed_enabled or s.backfill for s in store.shows())
+            picks, searched = store.grabs_since(time.time() - 7 * 86400), last_run(store)
+        finally:
+            store.close()
+        if feed_on:
+            bad = bool(searched and searched.get("errors"))
+            cards.append(stat("Show feed", picks, "picked this week · last search "
+                              + (when(searched["ts"]) if searched else "never")
+                              + (" · errors" if bad else ""), "/shows", "rss", "bad" if bad else ""))
         if active and last and active[0]["id"] != last["id"]:
             a = active[0]
             cards.append(stat("Last run with activity", when(a["started"]),
@@ -663,8 +712,29 @@ class App:
         body.append(self.events_table(recent, show_run=True) if recent else empty("Nothing filed yet.", False))
         return self.page("Overview", "".join(body), "/", status)
 
+    def _fix_link(self, ev: dict, shows: dict[str, int]) -> str:
+        """A Fix link for an episode filed into the TV library of a show that is set up."""
+        dest = ev.get("dest")
+        if ev["outcome"] not in ("filed", "web:filed", "duplicate") or not dest:
+            return ""
+        try:
+            rel = Path(dest).relative_to(self.cfg.tv_library)
+        except ValueError:
+            return ""
+        tag = parse_episode_tag(rel.name)
+        show_id = shows.get(rel.parts[0]) if len(rel.parts) >= 2 else None
+        if not (tag and show_id):
+            return ""
+        q = urlencode({"s": tag[0], "e": tag[1]})
+        return f'<div><a class=btn href="/shows/{show_id}/fix?{q}">{icon("retry")}Fix</a></div>'
+
     def events_table(self, events: list[dict], show_run: bool = False) -> str:
         rows = []
+        store = ShowStore(self.cfg.db_path)
+        try:
+            shows = {s.name: s.id for s in store.shows()}
+        finally:
+            store.close()
         for ev in events:
             run = ""
             if show_run:
@@ -679,7 +749,7 @@ class App:
                 f'<tr><td class=when>{when(ev["ts"])}{run}</td>'
                 f'<td>{badge(ev["outcome"])}</td>'
                 f'<td>{fpath(ev.get("source"))}{dest}</td>'
-                f'<td>{e(ev.get("detail") or "")}{claude}</td><td>{mode}</td></tr>')
+                f'<td>{e(ev.get("detail") or "")}{claude}</td><td>{mode}{self._fix_link(ev, shows)}</td></tr>')
         return ('<div class=panel><table><thead><tr><th>When</th><th>Outcome</th><th>File</th><th>Detail</th>'
                 '<th></th></tr></thead><tbody>' + "".join(rows) + "</tbody></table></div>")
 
@@ -1028,12 +1098,33 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             self._send(404, what, "text/plain")
 
+    def _shows(self):
+        from .web_shows import ShowPages  # imports this module's helpers
+        return ShowPages(self.app)
+
     def do_GET(self) -> None:  # noqa: N802
+        path, q = self._query()
+        if path == "/feed.xml":  # for qBittorrent: its own key instead of the login (see web_shows.feed_xml)
+            try:
+                status, body = self._shows().feed_xml(q.get("key", ""))
+            except Exception:
+                log.exception("error serving the feed")
+                status, body = 500, "error"
+            return self._send(status, body, "application/rss+xml; charset=utf-8" if status == 200 else "text/plain")
         if not self._guard():
             return
-        path, q = self._query()
         app = self.app
         try:
+            if path == "/shows":
+                return self._send(200, self._shows().shows_page({**q, "_host": self.headers.get("Host", "")}))
+            parts = path.strip("/").split("/")
+            if parts[0] == "shows" and len(parts) in (2, 3) and parts[1].isdigit():
+                pages = self._shows()
+                out = (pages.show_page(int(parts[1]), q) if len(parts) == 2 else
+                       pages.fix_page(int(parts[1]), q) if parts[2] == "fix" else None)
+                return self._send(200, out) if out else self._not_found("No such show or episode")
+            if path == "/people":
+                return self._send(200, self._shows().people_page(q))
             if path == "/":
                 return self._send(200, app.overview(q))
             if path == "/review":
@@ -1073,10 +1164,17 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not self._same_origin():
             return self._send(403, "Cross-site request refused", "text/plain")
-        form = {k: v[-1] for k, v in parse_qs(raw).items()}
+        multi = parse_qs(raw)
+        form = {k: v[-1] for k, v in multi.items()}
         path, _ = self._query()
         try:
-            if path == "/review":
+            if path == "/shows":
+                msg, err, back = self._shows().shows_action(form, multi)
+            elif path == "/people":
+                msg, err, back = self._shows().people_action(form, multi)
+            elif path == "/fix":
+                msg, err, back = self._shows().fix_action(form)
+            elif path == "/review":
                 msg, err = self.app.review_action(form)
                 back = "/review"
             elif path == "/run-now":
@@ -1089,9 +1187,10 @@ class Handler(BaseHTTPRequestHandler):
             log.exception("error handling %s", self.path)
             msg, err, back = "", f"Unexpected error: {ex}", "/review" if path == "/review" else "/"
         if self._wants_json():
-            return self._json({"ok": not err, "msg": msg, "err": err})
+            return self._json({"ok": not err, "msg": msg, "err": err, "back": back})
         params = {k: v for k, v in (("msg", msg), ("err", err)) if v}
-        self._redirect(back + ("?" + urlencode(params, quote_via=quote) if params else ""))
+        sep = "&" if "?" in back else "?"
+        self._redirect(back + (sep + urlencode(params, quote_via=quote) if params else ""))
 
 
 def serve(cfg: Config, bind: str, port: int, password: str | None) -> ThreadingHTTPServer:

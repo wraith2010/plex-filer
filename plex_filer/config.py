@@ -58,6 +58,27 @@ class Config:
     web_bind: str = "0.0.0.0"
     web_port: int = 8085
 
+    # Show feed (python -m plex_filer.feed): searches Torznab (Prowlarr/Jackett) for the shows you
+    # subscribe to and publishes what it picks as an RSS feed for qBittorrent (/feed.xml on the dashboard).
+    # Prowlarr has one Torznab URL per indexer: list each. The API key comes from env: TORZNAB_API_KEY.
+    torznab_urls: tuple[str, ...] = ()
+    torznab_categories: tuple[int, ...] = (5000, 5030, 5040)  # TV, TV/SD, TV/HD
+    feed_quality: str = "720p"        # a release's name must contain this ("" = any quality)
+    feed_exclude: tuple[str, ...] = ()  # a release whose name contains any of these is skipped
+    feed_min_seeders: int = 1
+    feed_days: int = 14               # how long a pick stays in the RSS feed
+    # Backfill: at most this many back-catalogue episodes downloading at once; the next one is
+    # released when one has been filed. A pick unfiled after backfill_stall_hours stops counting.
+    backfill_in_flight: int = 2
+    backfill_stall_hours: int = 48
+
+    # Followers: people who follow a show get one email per run listing its newly filed episodes.
+    follower_mail_enabled: bool = True
+
+    # qBittorrent Web UI (optional). Lets the dashboard's Fix button remove a bad torrent and its files.
+    # Credentials come from env: QBIT_USER / QBIT_PASSWORD.
+    qbit_url: str = ""
+
     @property
     def db_path(self) -> Path:
         return self.state_dir / "ledger.db"
@@ -85,8 +106,12 @@ def load_config(path: Path | None) -> Config:
         raise ValueError(f"Unknown config keys: {sorted(unknown)}")
 
     for k, v in list(flat.items()):
-        if k.endswith(("_source", "_library")) or k in ("review_dir", "state_dir"):
+        if valid[k].type in (Path, "Path"):  # not by name: delete_movie_source is a bool
             flat[k] = Path(v)
-        elif k in ("video_extensions", "sample_markers", "leftover_extensions"):
+        elif k in ("video_extensions", "sample_markers", "leftover_extensions", "feed_exclude"):
             flat[k] = tuple(s.lower() for s in v)
+        elif k == "torznab_urls":
+            flat[k] = (v,) if isinstance(v, str) else tuple(v)
+        elif k == "torznab_categories":
+            flat[k] = tuple(int(c) for c in v)
     return Config(**flat)

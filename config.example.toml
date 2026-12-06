@@ -42,3 +42,27 @@ delete_movie_source = true
 web_bind = "0.0.0.0"
 web_port = 8085
 history_days = 90           # runs (and their file outcomes and logs) older than this are deleted
+
+[feed]
+# Your own show feed for qBittorrent (Shows page on the dashboard; RSS at /feed.xml?key=FEED_KEY).
+# python -m plex_filer.feed (plex-filer-feed.timer) searches these Torznab endpoints for subscribed shows.
+# Prowlarr: one URL per indexer, "http://<prowlarr>:9696/<indexer id>/api". Jackett: its "all" endpoint,
+# "http://<jackett>:9117/api/v2.0/indexers/all/results/torznab/api".
+# The API key goes in /etc/plex-filer/env as TORZNAB_API_KEY, and FEED_KEY (any long random string) too.
+torznab_urls = []
+torznab_categories = [5000, 5030, 5040]   # TV, TV/SD, TV/HD
+feed_quality = "720p"        # a release's name must contain this; each show can override it
+feed_exclude = []            # e.g. ["x265", "hdr"]: releases containing any of these are skipped
+feed_min_seeders = 1
+feed_days = 14               # picks stay in the RSS feed this long
+backfill_in_flight = 2       # backfill: older episodes downloading at once
+backfill_stall_hours = 48    # an unfiled backfill pick stops holding up the queue after this
+
+[followers]
+# People on the dashboard's People page get one email per run with new episodes of the shows they follow.
+follower_mail_enabled = true
+
+[qbittorrent]
+# Optional. Lets the Fix button remove a bad torrent and its files from qBittorrent.
+# Put QBIT_USER and QBIT_PASSWORD (the Web UI login) in /etc/plex-filer/env.
+qbit_url = ""                # e.g. "http://192.168.1.20:8080"
