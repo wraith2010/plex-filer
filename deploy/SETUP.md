@@ -143,6 +143,8 @@ can run commands as root in this CT. The CT is unprivileged, which keeps that aw
 
   A retried file is picked up on the very next run.
 - **Pending:** videos in the source folders not handled yet, and why (still downloading, queued, sample, or stuck).
+- **Shows:** your own show feed for qBittorrent, backfill, and fixing bad downloads (section 9).
+- **People:** who gets an email when new episodes of the shows they follow arrive (section 10).
 - **Search:** where a file went. It searches the run history and the ledger of everything ever handled.
 
 Fixes take the filer's lock, so they never race a run. If a run is in progress, you're asked to try again in a minute.
@@ -169,7 +171,78 @@ to do that, and only that. A polkit rule grants it:
     install -m 644 deploy/50-plex-filer.rules /etc/polkit-1/rules.d/
     sudo -u plexfiler systemctl start --no-block plex-filer.service   # should not ask for a password
 
+## 9. Your own show feed (Prowlarr + qBittorrent)
+
+For shows showrss.info doesn't carry. plex-filer searches your indexers for the shows you turn the feed on for,
+picks one torrent per episode (720p by default), and publishes the picks as an RSS feed. qBittorrent downloads them
+into the TV source folder, and the filer files them as usual.
+
+**Re-copy the deploy script first** (it now installs the feed's units; see 7c), then deploy:
+
+    install -m 755 -o root -g root deploy/plex-filer-deploy /usr/local/sbin/plex-filer-deploy
+    plex-filer-deploy ./plex-filer          # or push to main and let CI run it
+
+### 9a. Prowlarr
+Install Prowlarr (its own CT or Docker is fine; see wiki.servarr.com/prowlarr) and add your indexers under
+**Indexers**. Each indexer's Torznab URL is `http://<prowlarr>:9696/<id>/api`, where the id is shown in its
+edit dialog. The API key is under **Settings → General**. (Jackett works too: use its `all` endpoint, shown in `config.example.toml`.)
+
+In `/etc/plex-filer/config.toml`, list the indexers:
+
+    [feed]
+    torznab_urls = ["http://192.168.1.30:9696/1/api", "http://192.168.1.30:9696/4/api"]
+
+And in `/etc/plex-filer/env`:
+
+    TORZNAB_API_KEY=<the Prowlarr API key>
+    FEED_KEY=<any long random string, e.g. from: openssl rand -hex 16>
+
+Then:
+
+    systemctl restart plex-filer-web.service
+    systemctl enable --now plex-filer-feed.timer
+    journalctl -u plex-filer-feed -f
+
+### 9b. Turn the feed on for a show
+Dashboard → **Shows**. Add the show by its library folder name (e.g. `Slow Horses (2022)`), or click it in the
+"not set up" list. Tick **Feed** and save. The feed starts after the newest episode in the library; you can also
+set the start episode yourself. Use **Search now** to try it straight away. Quality (`720p`) and words to skip can be set per show.
+
+### 9c. qBittorrent
+1. **Tools → Options → RSS**: enable *fetching RSS feeds* and *RSS torrent auto downloading*; refresh every 15–30 min.
+2. **RSS tab → New subscription**: paste the URL shown at the top of the Shows page
+   (`http://<ct-ip>:8085/feed.xml?key=<FEED_KEY>`). It works without the dashboard login; the key protects it.
+3. **RSS Downloader → add a rule** `plex-filer`: leave *Must contain* empty, apply it to that feed only, and set the
+   **save path to the TV source folder** (`/data/stage/tvshows`, as qBittorrent sees it). Every item in this feed
+   is already chosen, so the rule takes all of them.
+
+### 9d. Backfill (fill in older episodes slowly)
+Tick **Backfill** on a show's page. plex-filer looks the show up on TVmaze for its episode list: check the match
+and click **That's the right show** (or enter the right TVmaze number). From then on, each feed search keeps at most
+`backfill_in_flight` (2) older episodes downloading, oldest first. The next one is picked only when one has been filed.
+An episode no indexer has is retried after 1, 3, then 7 days, and the rest carry on meanwhile. A pick that hasn't
+been filed after `backfill_stall_hours` (48) is marked *stalled* and stops holding up the queue: use **Fix** on it.
+
+### 9e. Fixing a bad download
+**Fix** next to an episode (on its show's page, or on a filed episode in a run) searches for that episode
+and offers **Redownload the same torrent**, **Pick the next best for me**, or **Use this** on any torrent listed.
+Each deletes the episode's copy from the Plex library (otherwise the new download would be skipped as a
+duplicate). A torrent you replace is marked bad and never picked again.
+
+The old torrent has to go from qBittorrent too, because qBittorrent won't add a torrent it already has. To let plex-filer
+do that, set `qbit_url` under `[qbittorrent]` and add `QBIT_USER` / `QBIT_PASSWORD` (the Web UI login) to the env file.
+The Web UI must be reachable from this CT. Without it, the Fix page tells you to remove the torrent and its files yourself.
+
+## 10. Followers (emails to other people)
+Dashboard → **People**: add a name and email, tick the shows they follow, **Save**. After each filing run, everyone
+gets one email listing the new episodes of their shows that landed in Plex. It covers every show in the library,
+showrss ones included. Episodes that arrive through backfill are not announced. **Send test email** checks the setup
+(it uses the Gmail settings from section 4). Untick *gets emails* to pause someone, or set
+`follower_mail_enabled = false` to stop all follower emails.
+
 ## Operations
+- Show feed: `journalctl -u plex-filer-feed` shows what each search picked. Run one by hand with
+  `sudo -u plexfiler env $(cat /etc/plex-filer/env) /opt/plex-filer/venv/bin/python -m plex_filer.feed -c /etc/plex-filer/config.toml -v`.
 - Review queue: easiest from the dashboard (section 8). On disk, `/data/stage/review/<date>/` holds the file plus `<file>.json` with Claude's guess and why it was rejected.
   The run's email lists each file with the problem, Claude's guess and reasoning, and ready-to-paste commands
   for each fix (file it at the suggested path, retry, or delete). File it by hand, or re-queue it after fixing the cause: for TV, `touch` the original in the source dir;

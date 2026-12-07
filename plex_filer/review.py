@@ -83,6 +83,23 @@ def _inside(path: Path, root: Path) -> bool:
     return root.resolve() in path.resolve().parents
 
 
+@contextmanager
+def filer_lock(cfg: Config) -> Iterator[None]:
+    """Hold the filer's lock for a dashboard action; ActionError if a run (or deploy) has it."""
+    try:
+        import fcntl  # noqa: F401  POSIX only; elsewhere (development) run unlocked
+    except ImportError:
+        yield
+        return
+    lock = acquire_lock(cfg.lock_path)
+    if lock is None:
+        raise ActionError("The filer is running right now (or a deploy is). Try again in a minute.")
+    try:
+        yield
+    finally:
+        lock.close()
+
+
 def _move(src: Path, dest: Path) -> None:
     """Rename when on the same filesystem, else copy (verified) and delete."""
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -155,20 +172,8 @@ class ReviewQueue:
                     mode_known=mode_known)
 
     # --------------------------------------------------------------- helpers
-    @contextmanager
-    def _locked(self) -> Iterator[None]:
-        try:
-            import fcntl  # noqa: F401  POSIX only; elsewhere (development) run unlocked
-        except ImportError:
-            yield
-            return
-        lock = acquire_lock(self.cfg.lock_path)
-        if lock is None:
-            raise ActionError("The filer is running right now (or a deploy is). Try again in a minute.")
-        try:
-            yield
-        finally:
-            lock.close()
+    def _locked(self):
+        return filer_lock(self.cfg)
 
     def _done(self, h: Held, outcome: str, dest: Path | None, detail: str) -> None:
         h.path.with_name(h.path.name + ".json").unlink(missing_ok=True)

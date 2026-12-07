@@ -78,6 +78,36 @@ def tv_dest(library: Path, folder: str, season: int, episode: int,
     return library / folder / season_dir / fname
 
 
+_EP_IN_NAME = re.compile(r"S(\d{1,3})E(\d{1,4})(?:-?E(\d{1,4}))?", re.IGNORECASE)
+
+
+def parse_episode_tag(name: str) -> tuple[int, int, int | None] | None:
+    """(season, episode, episode_end) from the first SxxEyy in a name, or None."""
+    m = _EP_IN_NAME.search(name)
+    if not m:
+        return None
+    end = int(m.group(3)) if m.group(3) else None
+    return int(m.group(1)), int(m.group(2)), end if end and end > int(m.group(2)) else None
+
+
+def episodes_on_disk(show_dir: Path, video_extensions: tuple[str, ...]) -> dict[tuple[int, int], list[Path]]:
+    """{(season, episode): [files]} for the videos under a show's library folder.
+    A double episode (S01E01-E02) counts for each episode it covers."""
+    out: dict[tuple[int, int], list[Path]] = {}
+    if not show_dir.is_dir():
+        return out
+    for p in show_dir.rglob("*"):
+        if p.name.startswith(".") or p.suffix.lower() not in video_extensions or not p.is_file():
+            continue
+        tag = parse_episode_tag(p.name)
+        if not tag:
+            continue
+        s, e, end = tag
+        for n in range(e, (end or e) + 1):
+            out.setdefault((s, n), []).append(p)
+    return out
+
+
 def movie_dest(library: Path, title: str, year: int | None, ext: str) -> Path:
     """Movies are flat in the library: 'Title (Year).ext', no subfolder."""
     return library / f"{with_year(title, year)}{ext.lower()}"

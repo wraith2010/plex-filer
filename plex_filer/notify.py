@@ -318,24 +318,33 @@ class Notifier:
             return False  # quiet runs stay quiet
 
         subject, body = (force_subject, force_body) if force_subject else self.build()
-        user = os.environ.get("SMTP_USER")
-        password = os.environ.get("SMTP_PASSWORD")
-        if not (user and password):
-            log.warning("Email not configured (SMTP_USER / SMTP_PASSWORD not set); not sent")
-            return False
+        return smtp_send(cfg, cfg.mail_to, subject, body)
 
-        msg = EmailMessage()
-        msg["Subject"] = subject
-        msg["From"] = cfg.mail_from or user
-        msg["To"] = cfg.mail_to or user
-        msg.set_content(body)
-        try:
-            with smtplib.SMTP(cfg.smtp_host, cfg.smtp_port, timeout=15) as s:
-                s.starttls()
-                s.login(user, password)
-                s.send_message(msg)
-        except (OSError, smtplib.SMTPException) as e:
-            log.error("Could not send notification email: %s", e)
-            return False
-        log.info("Notification email sent: %s", subject)
-        return True
+
+def smtp_configured() -> bool:
+    return bool(os.environ.get("SMTP_USER") and os.environ.get("SMTP_PASSWORD"))
+
+
+def smtp_send(cfg: Config, to: str, subject: str, body: str) -> bool:
+    """Send one plain-text mail ("" to = SMTP_USER). Returns True if sent; logs, never raises."""
+    user = os.environ.get("SMTP_USER")
+    password = os.environ.get("SMTP_PASSWORD")
+    if not (user and password):
+        log.warning("Email not configured (SMTP_USER / SMTP_PASSWORD not set); not sent")
+        return False
+
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = cfg.mail_from or user
+    msg["To"] = to or user
+    msg.set_content(body)
+    try:
+        with smtplib.SMTP(cfg.smtp_host, cfg.smtp_port, timeout=15) as s:
+            s.starttls()
+            s.login(user, password)
+            s.send_message(msg)
+    except (OSError, smtplib.SMTPException) as e:
+        log.error("Could not send email to %s: %s", msg["To"], e)
+        return False
+    log.info("Email sent to %s: %s", msg["To"], subject)
+    return True

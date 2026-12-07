@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .config import load_config
 from .filer import Filer, acquire_lock
+from .followers import notify_followers
 from .notify import Notifier
 
 
@@ -52,6 +53,10 @@ def main() -> int:
         filer.close()
         if not args.dry_run:
             filer.notifier.send()
+            try:  # followers hear about new episodes of the shows they follow
+                notify_followers(cfg)
+            except Exception:
+                logging.exception("follower emails failed")
     return 1 if filer.stats["error"] else 0
 
 

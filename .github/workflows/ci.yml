@@ -35,6 +35,7 @@ jobs:
         run: |
           python -m plex_filer --help
           python -m plex_filer.web --help
+          python -m plex_filer.feed --help
 
       - name: Tests
         run: pytest -q
